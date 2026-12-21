@@ -2,10 +2,10 @@ import '@fontsource-variable/archivo/wdth.css';
 import '@fontsource/ibm-plex-mono/400.css';
 import './style.css';
 
-import { ApiError, downloadBlob, fetchMeta, revokeFile, uploadBlob } from './api';
-import { DecryptError, buildLink, claimToken, decryptFile, encryptFile, newFileId, newLinkKey, parseLink } from './crypto';
+import { ApiError, ackFile, createUpload, fetchChunk, fetchMeta, openFile, revokeFile, uploadChunk } from './api';
+import { Assembler, DecryptError, buildLink, claimToken, createOpener, createSealer, newFileId, newLinkKey, parseHead, parseLink } from './crypto';
 import { dict, detectLang, type Lang, type Strings } from './i18n';
-import { EXPIRY_OPTIONS, MAX_FILE_BYTES, type ExpirySeconds } from './shared';
+import { BIG_FILE_MAX_EXPIRY, EXPIRY_OPTIONS, LONG_EXPIRY_MAX_FILE, MAX_FILE_BYTES, type ExpirySeconds } from './shared';
 
 // ---------------------------------------------------------------- tiny DOM helper
 
@@ -57,6 +57,8 @@ function errorText(err: unknown): string {
         return t.rateLimited;
       case 'storage_full':
         return t.storageFull;
+      case 'daily_cap':
+        return t.dailyCap;
       case 'too_large':
         return t.tooBig;
       case 'not_ready':
@@ -114,6 +116,16 @@ function sendView(): void {
       return;
     }
     sendState.file = file;
+    const big = file.size > LONG_EXPIRY_MAX_FILE;
+    for (const r of form.querySelectorAll<HTMLInputElement>('input[name=expires]')) {
+      r.disabled = big && Number(r.value) > BIG_FILE_MAX_EXPIRY;
+      if (r.disabled && r.checked) {
+        const day = form.querySelector<HTMLInputElement>(`#exp-${BIG_FILE_MAX_EXPIRY}`);
+        if (day) day.checked = true;
+        sendState.expires = BIG_FILE_MAX_EXPIRY;
+      }
+    }
+    bigNote.hidden = !big;
     fileLine.replaceChildren(h('span', { class: 'mono' }, file.name), h('span', { class: 'muted' }, ` · ${formatBytes(file.size)}`));
     drop.classList.add('has-file');
     sendBtn.disabled = false;
@@ -150,6 +162,8 @@ function sendView(): void {
       return h('span', {}, radio, h('label', { for: id }, t[`e${sec}` as keyof Strings]));
     }),
   );
+
+  const bigNote = h('p', { class: 'hint', hidden: true }, t.bigFileExpiry);
 
   const burnBox = h('input', { type: 'checkbox', id: 'burn', class: 'switch', checked: sendState.burn });
   const burnRow = h(
@@ -191,7 +205,7 @@ function sendView(): void {
     input,
     drop,
     fileLine,
-    h('div', { class: 'options' }, expiryGroup, burnRow, pwRow, pw),
+    h('div', { class: 'options' }, expiryGroup, bigNote, burnRow, pwRow, pw),
     error,
     sendBtn,
   );
@@ -217,17 +231,36 @@ async function runUpload(file: File, password: string): Promise<void> {
   render(h('div', { class: 'working' }, h('p', { class: 'file-line' }, h('span', { class: 'mono' }, file.name)), bar.el));
   announce(t.encrypting);
 
+  let started: { id: string; deleteToken: string } | null = null;
   try {
     const id = newFileId();
     const key = newLinkKey();
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const blob = await encryptFile({ name: file.name, type: file.type, bytes }, id, key, password || undefined);
-    bytes.fill(0);
-    bar.set(0, t.uploading);
-    announce(t.uploading);
-    const res = await uploadBlob(id, blob, sendState.expires, sendState.burn, await claimToken(key), (f) => bar.set(f));
+    // Streams the file: each chunk is read, encrypted and uploaded on its own,
+    // so a phone never holds the whole file in memory.
+    const sealer = await createSealer(
+      { name: file.name, type: file.type, size: file.size, read: async (a, b) => new Uint8Array(await file.slice(a, b).arrayBuffer()) },
+      id,
+      key,
+      password || undefined,
+    );
+    const res = await createUpload(id, {
+      expires: sendState.expires,
+      burn: sendState.burn,
+      claim: await claimToken(key, sealer.salt, password || undefined),
+      salt: sealer.salt,
+      chunks: sealer.chunks,
+      bytes: sealer.cipherBytes,
+    });
+    started = { id, deleteToken: res.deleteToken };
+    for (let i = 0; i < sealer.chunks; i++) {
+      bar.set(i / sealer.chunks, sealer.chunks > 1 ? `${t.uploading} · ${i + 1}/${sealer.chunks}` : t.uploading);
+      const chunk = await sealer.seal(i);
+      await uploadChunk(id, i, res.deleteToken, chunk, (f) => bar.set((i + f) / sealer.chunks));
+    }
+    started = null;
     doneView(buildLink(location.origin, id, key, Boolean(password)), res.id, res.deleteToken, res.expiresAt, res.burn);
   } catch (err) {
+    if (started) void revokeFile(started.id, started.deleteToken).catch(() => undefined); // don't leave half a file behind
     const msg = errorText(err);
     sendView();
     const errEl = panel.querySelector('.error');
@@ -322,7 +355,7 @@ async function receiveView(): Promise<void> {
     'form',
     { class: 'receive', novalidate: true },
     h('h2', {}, t.incoming),
-    h('p', { class: 'facts' }, `${t.incomingSize} ${formatBytes(info.size)} · ${t.expiresAt} ${when}`),
+    h('p', { class: 'facts' }, `${t.incomingSize} ~${formatBytes(info.size)} · ${t.expiresAt} ${when}`),
     info.burn ? h('p', { class: 'ember-text' }, t.incomingBurn) : null,
     link.hasPassword ? h('p', {}, t.needPw) : null,
     link.hasPassword ? pw : null,
@@ -335,21 +368,20 @@ async function receiveView(): Promise<void> {
       pw.focus();
       return;
     }
-    void runDownload(link.id, link.key, link.hasPassword ? pw.value : undefined, info.burn, form, error, openBtn);
+    void runDownload(link.id, link.key, link.hasPassword ? pw.value : undefined, info, form, error, openBtn);
   });
   render(form);
   (link.hasPassword ? pw : openBtn).focus();
 }
 
-// Ciphertext is kept so a wrong password can be retried without re-downloading
-// (which a burned link would not allow).
-let fetched: { id: string; blob: Uint8Array<ArrayBuffer> } | null = null;
+// The claim depends on the password, so a wrong password is refused by the
+// server before anything is opened or burned, and can simply be retried.
 
 async function runDownload(
   id: string,
   key: string,
   password: string | undefined,
-  burn: boolean,
+  info: { salt: string; chunks: number; burn: boolean },
   form: HTMLFormElement,
   error: HTMLElement,
   btn: HTMLButtonElement,
@@ -359,38 +391,58 @@ async function runDownload(
   const bar = progressBar(t.downloading);
   form.append(bar.el);
   try {
-    if (!fetched || fetched.id !== id) {
-      announce(t.downloading);
-      fetched = { id, blob: await downloadBlob(id, await claimToken(key), (f) => bar.set(f)) };
+    announce(t.downloading);
+    const claim = await claimToken(key, info.salt, password);
+    let opened;
+    try {
+      opened = await openFile(id, claim);
+    } catch (err) {
+      // The file exists (meta answered), so a refused claim means a wrong password.
+      if (password && err instanceof ApiError && err.code === 'not_found') throw new DecryptError('Wrong password');
+      throw err;
     }
+    const auth = { ticket: opened.ticket, claim };
+    const chunks = opened.chunks;
+    const opener = await createOpener(id, key, info.salt, chunks, password);
+    const plain0 = await opener.open(0, await fetchChunk(id, 0, auth, (f) => bar.set(f / chunks)));
+    const head = parseHead(plain0, chunks);
+    const asm = new Assembler(head);
+    asm.push(plain0);
+    // Decrypted pieces go into Blobs as they arrive; the browser can page them out.
+    const parts: Blob[] = asm.parts.splice(0).map((p) => new Blob([p]));
+    for (let i = 1; i < chunks; i++) {
+      bar.set(i / chunks, `${t.downloading} · ${i + 1}/${chunks}`);
+      const wire = await fetchChunk(id, i, auth, (f) => bar.set((i + f) / chunks));
+      asm.push(await opener.open(i, wire));
+      parts.push(...asm.parts.splice(0).map((p) => new Blob([p])));
+    }
+    if (!asm.done) throw new DecryptError('Damaged file');
+    // Every chunk decrypted: only now does a burn link get wiped.
+    if (auth.ticket) await ackFile(id, auth.ticket).catch(() => undefined);
     bar.set(1, t.decrypting);
-    announce(t.decrypting);
-    const file = await decryptFile(fetched.blob, id, key, password);
-    fetched = null;
     history.replaceState(null, '', `/f/${id}`); // drop the key from the address bar
-    savedView(file, burn);
+    savedView({ name: head.name, type: head.type, size: head.size, parts }, info.burn);
   } catch (err) {
     bar.el.remove();
     error.textContent = errorText(err);
     announce(error.textContent);
-    btn.disabled = false;
-    if (err instanceof ApiError) btn.disabled = true;
+    btn.disabled = err instanceof ApiError;
   }
 }
 
 const PREVIEWABLE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
-function savedView(file: { name: string; type: string; bytes: Uint8Array<ArrayBuffer> }, burned: boolean): void {
+function savedView(file: { name: string; type: string; size: number; parts: Blob[] }, burned: boolean): void {
   // Always hand the browser an opaque download, never something it might render.
-  const url = URL.createObjectURL(new Blob([file.bytes], { type: 'application/octet-stream' }));
+  const url = URL.createObjectURL(new Blob(file.parts, { type: 'application/octet-stream' }));
   const save = () => {
     const a = h('a', { href: url, download: file.name });
     document.body.append(a);
     a.click();
     a.remove();
   };
-  const preview = PREVIEWABLE.has(file.type)
-    ? h('img', { class: 'preview', alt: file.name, src: URL.createObjectURL(new Blob([file.bytes], { type: file.type })) })
+  const preview = PREVIEWABLE.has(file.type) && file.size < 15 * 1024 * 1024
+    ? h('img', { class: 'preview', alt: file.name, src: URL.createObjectURL(new Blob(file.parts, { type: file.type })) })
     : null;
   const again = h('button', { class: 'ghost', type: 'button' }, t.saveAgain);
   again.addEventListener('click', save);
@@ -399,7 +451,7 @@ function savedView(file: { name: string; type: string; bytes: Uint8Array<ArrayBu
     'div',
     { class: 'result' },
     h('h2', {}, t.saved),
-    h('p', { class: 'file-line' }, h('span', { class: 'mono' }, file.name), h('span', { class: 'muted' }, ` · ${formatBytes(file.bytes.length)}`)),
+    h('p', { class: 'file-line' }, h('span', { class: 'mono' }, file.name), h('span', { class: 'muted' }, ` · ${formatBytes(file.size)}`)),
     preview,
     burned ? h('p', { class: 'ember-text' }, t.burnedNow) : null,
     h('div', { class: 'row' }, again, homeButton()),
