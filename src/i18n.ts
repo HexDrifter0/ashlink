@@ -2,6 +2,15 @@ export type Lang = 'en' | 'es';
 
 const en = {
   tagline: 'Send a file only the link can open.',
+  storyTitle: 'The life of a link',
+  storyUp: 'Upload',
+  storyUpText: 'Your browser locks the file before it leaves. The server gets noise.',
+  storyShare: 'Share',
+  storyShareText: 'The key travels in the link. Whoever holds the link holds the file.',
+  storyBurn: 'Burn',
+  storyBurnText: 'One download, then every piece is wiped from the server.',
+  storyAsh: 'Ash',
+  storyAshText: 'Nothing left to leak. Not even for us.',
   lede: 'Your browser encrypts the file before it leaves your device. The key rides in the link, after the #, and never reaches the server.',
   drop: 'Drop a file here',
   dropOr: 'or',
@@ -69,6 +78,15 @@ const en = {
 
 const es: typeof en = {
   tagline: 'Envía un archivo que solo abre el enlace.',
+  storyTitle: 'La vida de un enlace',
+  storyUp: 'Sube',
+  storyUpText: 'Tu navegador cierra el archivo antes de que salga. Al servidor solo le llega ruido.',
+  storyShare: 'Comparte',
+  storyShareText: 'La clave viaja en el enlace. Quien tiene el enlace, tiene el archivo.',
+  storyBurn: 'Se quema',
+  storyBurnText: 'Una descarga y cada trozo se borra del servidor.',
+  storyAsh: 'Ceniza',
+  storyAshText: 'No queda nada que filtrar. Ni siquiera para nosotros.',
   lede: 'Tu navegador cifra el archivo antes de que salga de tu dispositivo. La clave va en el enlace, después del #, y nunca llega al servidor.',
   drop: 'Suelta un archivo aquí',
   dropOr: 'o',
