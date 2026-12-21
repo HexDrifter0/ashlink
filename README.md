@@ -51,6 +51,7 @@ The server only ever handles ciphertext and a random id. It never sees the key, 
 - The server operator, the host, or anyone who dumps storage: they get ciphertext only.
 - Network observers: TLS plus encryption at rest in the blob itself.
 - Tampering: AES-GCM authenticates every byte, and the AAD binds each blob to its id, so swapping or editing blobs fails to decrypt.
+- Burning or fetching by id alone: downloads must send a claim token derived from the link key (HKDF, `ashlink/v1/claim`); the server stores only its hash and answers 404 otherwise.
 - Replays of burn links: the first download claims the row in one atomic SQL update; any other request gets 410.
 - Link guessing: ids are 128-bit random, keys 256-bit random.
 - Brute force on passwords from stolen ciphertext: PBKDF2 with 600k iterations, and the link key is still needed.
@@ -93,7 +94,7 @@ ASHLINK_URL=https://ashlink.pages.dev npx vitest run test/live.test.ts
 ## Deploy (free tier)
 
 1. Create a Cloudflare Pages project from this repo. Build: `npm run build`, output: `dist`.
-2. Create a KV namespace and a D1 database, bind them as `FILES` and `DB`.
+2. Create a KV namespace and a D1 database and put their ids in `wrangler.toml` (bindings `FILES` and `DB`).
 3. Add a secret `RL_SALT` with a long random string.
 
 The D1 tables are created on first use.

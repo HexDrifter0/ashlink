@@ -10,6 +10,7 @@ const SCHEMA = [
      burn INTEGER NOT NULL,
      claimed INTEGER NOT NULL DEFAULT 0,
      del_hash TEXT NOT NULL,
+     claim_hash TEXT NOT NULL,
      created INTEGER NOT NULL
    )`,
   `CREATE INDEX IF NOT EXISTS files_expires ON files (expires)`,
@@ -35,21 +36,33 @@ export interface FileRow {
   burn: number;
   claimed: number;
   del_hash: string;
+  claim_hash: string;
 }
 
+/**
+ * Inserts the row only if the id is free AND the storage budget still has room,
+ * in one statement, so parallel uploads cannot overshoot the budget.
+ * Claimed rows still count until the sweep removes them (their KV value may linger).
+ */
 export async function insertFile(
   db: D1Database,
-  row: { id: string; size: number; expires: number; burn: boolean; delHash: string; now: number },
-): Promise<boolean> {
+  row: { id: string; size: number; expires: number; burn: boolean; delHash: string; claimHash: string; now: number },
+  budget: number,
+): Promise<'ok' | 'taken' | 'full'> {
   const res = await db
-    .prepare('INSERT OR IGNORE INTO files (id, size, expires, burn, claimed, del_hash, created) VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)')
-    .bind(row.id, row.size, row.expires, row.burn ? 1 : 0, row.delHash, row.now)
+    .prepare(
+      `INSERT OR IGNORE INTO files (id, size, expires, burn, claimed, del_hash, claim_hash, created)
+       SELECT ?1, ?2, ?3, ?4, 0, ?5, ?6, ?7
+       WHERE (SELECT COALESCE(SUM(size), 0) FROM files WHERE expires > ?7) + ?2 <= ?8`,
+    )
+    .bind(row.id, row.size, row.expires, row.burn ? 1 : 0, row.delHash, row.claimHash, row.now, budget)
     .run();
-  return (res.meta?.changes ?? 0) === 1;
+  if ((res.meta?.changes ?? 0) === 1) return 'ok';
+  return (await getFile(db, row.id)) ? 'taken' : 'full';
 }
 
 export async function getFile(db: D1Database, id: string): Promise<FileRow | null> {
-  return db.prepare('SELECT id, size, expires, burn, claimed, del_hash FROM files WHERE id = ?1').bind(id).first<FileRow>();
+  return db.prepare('SELECT id, size, expires, burn, claimed, del_hash, claim_hash FROM files WHERE id = ?1').bind(id).first<FileRow>();
 }
 
 /**
@@ -70,14 +83,6 @@ export async function unclaim(db: D1Database, id: string): Promise<void> {
 
 export async function deleteFileRow(db: D1Database, id: string): Promise<void> {
   await db.prepare('DELETE FROM files WHERE id = ?1').bind(id).run();
-}
-
-export async function storedBytes(db: D1Database, now: number): Promise<number> {
-  const row = await db
-    .prepare('SELECT COALESCE(SUM(size), 0) AS total FROM files WHERE expires > ?1 AND claimed = 0')
-    .bind(now)
-    .first<{ total: number }>();
-  return row?.total ?? 0;
 }
 
 /** Fixed-window counter. Returns the count after this hit. */

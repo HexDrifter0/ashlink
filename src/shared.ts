@@ -20,6 +20,9 @@ export const KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 /** Magic bytes at the start of every encrypted blob (format version 1). */
 export const MAGIC = new Uint8Array([0x41, 0x53, 0x48, 0x31]); // "ASH1"
 
+/** Download claim tokens: 32 bytes base64url = 43 chars. */
+export const CLAIM_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
 export function isExpiry(value: number): value is ExpirySeconds {
   return (EXPIRY_OPTIONS as readonly number[]).includes(value);
 }

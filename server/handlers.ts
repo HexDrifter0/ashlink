@@ -1,7 +1,7 @@
 // Request handlers for the Ashlink API. They only ever handle ciphertext:
 // the server cannot read file names, contents or passwords.
 
-import { ID_PATTERN, MAGIC, MAX_UPLOAD_BYTES, isExpiry } from '../src/shared';
+import { CLAIM_PATTERN, ID_PATTERN, MAGIC, MAX_UPLOAD_BYTES, isExpiry } from '../src/shared';
 import { DEFAULT_LIMITS, type Env, type Limits } from './env';
 import * as db from './db';
 
@@ -57,10 +57,23 @@ function sameOrigin(request: Request): boolean {
   return origin === new URL(request.url).origin;
 }
 
-/** Hashes the client IP so the rate-limit table never stores raw addresses. */
+/** IPv6 clients usually own a whole /64, so they are limited as one. */
+export function ipBucket(ip: string): string {
+  if (!ip.includes(':')) return ip;
+  const [head = '', tail = ''] = ip.split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const full = ip.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
+  return full.slice(0, 4).map((g) => (g || '0').toLowerCase().replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
+
+/** HMAC of the client IP so the rate-limit table never stores (or leaks) raw addresses. */
 async function clientTag(request: Request, env: Env): Promise<string> {
-  const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
-  return (await sha256Hex(`${env.RL_SALT ?? 'ashlink-rl'}|${ip}`)).slice(0, 24);
+  if (!env.RL_SALT) throw new Error('RL_SALT is not configured');
+  const ip = ipBucket(request.headers.get('CF-Connecting-IP') ?? 'unknown');
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.RL_SALT), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(ip)));
+  return [...mac.subarray(0, 12)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 async function limited(env: Env, key: string, max: number, windowSeconds: number, now: number): Promise<number | null> {
@@ -91,6 +104,8 @@ export async function upload(request: Request, env: Env, ctx: Ctx, id: string, o
   const declared = Number(request.headers.get('Content-Length'));
   if (!Number.isFinite(declared) || declared <= 0) return fail(411, 'length_required');
   if (declared > MAX_UPLOAD_BYTES) return fail(413, 'too_large');
+  const claim = request.headers.get('X-Ashlink-Claim') ?? '';
+  if (!CLAIM_PATTERN.test(claim)) return fail(400, 'bad_claim');
 
   const { now, limits } = await prepare(env, ctx, opts);
   const tag = await clientTag(request, env);
@@ -99,23 +114,27 @@ export async function upload(request: Request, env: Env, ctx: Ctx, id: string, o
     (await limited(env, 'up:all', limits.uploadsPerDay, 86400, now));
   if (wait !== null) return fail(429, 'rate_limited', { 'Retry-After': String(wait) });
 
-  if ((await db.storedBytes(env.DB, now)) + declared > limits.storageBytes) return fail(507, 'storage_full');
-
   const body = new Uint8Array(await request.arrayBuffer());
   if (body.length !== declared || body.length > MAX_UPLOAD_BYTES) return fail(400, 'bad_length');
   if (body.length < MAGIC.length + 16 + 12 + 16) return fail(400, 'bad_blob');
   for (let i = 0; i < MAGIC.length; i++) if (body[i] !== MAGIC[i]) return fail(400, 'bad_blob');
 
   const deleteToken = randomToken();
-  const inserted = await db.insertFile(env.DB, {
-    id,
-    size: body.length,
-    expires: now + expiry,
-    burn: burnHeader === '1',
-    delHash: await sha256Hex(deleteToken),
-    now,
-  });
-  if (!inserted) return fail(409, 'id_taken');
+  const inserted = await db.insertFile(
+    env.DB,
+    {
+      id,
+      size: body.length,
+      expires: now + expiry,
+      burn: burnHeader === '1',
+      delHash: await sha256Hex(deleteToken),
+      claimHash: await sha256Hex(claim),
+      now,
+    },
+    limits.storageBytes,
+  );
+  if (inserted === 'taken') return fail(409, 'id_taken');
+  if (inserted === 'full') return fail(507, 'storage_full');
 
   try {
     await env.FILES.put(id, body, { expirationTtl: expiry });
@@ -148,8 +167,13 @@ export async function download(request: Request, env: Env, ctx: Ctx, id: string,
   const wait = await limited(env, `rd:${await clientTag(request, env)}`, limits.readsPerHour, 3600, now);
   if (wait !== null) return fail(429, 'rate_limited', { 'Retry-After': String(wait) });
 
+  // Only someone holding the link key can fetch or burn the file. A wrong
+  // claim looks exactly like a missing file, so ids can't be probed.
+  const claim = request.headers.get('X-Ashlink-Claim') ?? '';
   const row = await db.getFile(env.DB, id);
-  if (!row || row.expires <= now) return fail(404, 'not_found');
+  if (!row || row.expires <= now || !CLAIM_PATTERN.test(claim) || !timingSafeEqual(await sha256Hex(claim), row.claim_hash)) {
+    return fail(404, 'not_found');
+  }
 
   const burn = row.burn === 1;
   if (burn) {
@@ -157,14 +181,26 @@ export async function download(request: Request, env: Env, ctx: Ctx, id: string,
     if (!(await db.claimBurn(env.DB, id, now))) return fail(410, 'burned');
   }
 
-  const blob = await env.FILES.get(id, 'arrayBuffer');
+  let blob: ArrayBuffer | null = null;
+  try {
+    blob = await env.FILES.get(id, 'arrayBuffer');
+  } catch {
+    blob = null; // transient KV error: treat like "not there yet"
+  }
   if (blob === null) {
-    // KV can lag a few seconds behind a fresh upload in another region.
+    // KV can lag behind a fresh upload in another region, or fail briefly.
+    // Release the claim so the link is not burned without being delivered.
     if (burn) await db.unclaim(env.DB, id);
     return fail(503, 'not_ready', { 'Retry-After': '20' });
   }
 
-  if (burn) ctx.waitUntil(env.FILES.delete(id));
+  if (burn) {
+    try {
+      await env.FILES.delete(id);
+    } catch {
+      ctx.waitUntil(env.FILES.delete(id).catch(() => undefined)); // the TTL removes it anyway
+    }
+  }
   return new Response(blob, {
     status: 200,
     headers: {
@@ -189,8 +225,7 @@ export async function revoke(request: Request, env: Env, ctx: Ctx, id: string, o
   if (wait !== null) return fail(429, 'rate_limited', { 'Retry-After': String(wait) });
 
   const row = await db.getFile(env.DB, id);
-  if (!row) return fail(404, 'not_found');
-  if (!timingSafeEqual(await sha256Hex(token), row.del_hash)) return fail(403, 'bad_token');
+  if (!row || !timingSafeEqual(await sha256Hex(token), row.del_hash)) return fail(403, 'bad_token');
 
   await env.FILES.delete(id);
   await db.deleteFileRow(env.DB, id);

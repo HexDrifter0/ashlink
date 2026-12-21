@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { download, meta, revoke, upload, type Ctx } from '../server/handlers';
+import { download, ipBucket, meta, revoke, upload, type Ctx } from '../server/handlers';
 import { DEFAULT_LIMITS, type Env } from '../server/env';
-import { decryptFile, encryptFile, newFileId, newLinkKey } from '../src/crypto';
+import { claimToken, decryptFile, encryptFile, newFileId, newLinkKey } from '../src/crypto';
 import { MAX_UPLOAD_BYTES } from '../src/shared';
 import { fakeD1, fakeKV } from './fakes';
 
@@ -20,8 +20,11 @@ beforeEach(() => {
 
 async function sealed(id = newFileId(), key = newLinkKey(), content = 'hello') {
   const blob = await encryptFile({ name: 'a.txt', type: 'text/plain', bytes: new TextEncoder().encode(content) }, id, key);
-  return { id, key, blob };
+  const claim = await claimToken(key);
+  claims.set(id, claim);
+  return { id, key, blob, claim };
 }
+const claims = new Map<string, string>();
 
 function putReq(id: string, body: Uint8Array<ArrayBuffer>, headers: Record<string, string> = {}) {
   return new Request(`${ORIGIN}/api/files/${id}`, {
@@ -32,11 +35,17 @@ function putReq(id: string, body: Uint8Array<ArrayBuffer>, headers: Record<strin
       'X-Ashlink-Expires': '3600',
       'X-Ashlink-Burn': '0',
       'CF-Connecting-IP': '203.0.113.7',
+      'X-Ashlink-Claim': claims.get(id) ?? 'A'.repeat(43),
       ...headers,
     },
   });
 }
-const getReq = (path: string, ip = '203.0.113.7') => new Request(`${ORIGIN}${path}`, { headers: { 'CF-Connecting-IP': ip } });
+const getReq = (path: string, ip = '203.0.113.7', claim?: string) => {
+  const id = path.split('/')[3] ?? '';
+  return new Request(`${ORIGIN}${path}`, {
+    headers: { 'CF-Connecting-IP': ip, 'X-Ashlink-Claim': claim ?? claims.get(id) ?? 'A'.repeat(43) },
+  });
+};
 
 async function put(id: string, body: Uint8Array<ArrayBuffer>, headers: Record<string, string> = {}) {
   return upload(putReq(id, body, headers), env, ctx, id, opts());
@@ -164,6 +173,58 @@ describe('download', () => {
   });
 });
 
+describe('review fixes', () => {
+  it('needs the claim token derived from the key: the id alone cannot fetch or burn', async () => {
+    const { id, blob } = await sealed();
+    await put(id, blob, { 'X-Ashlink-Burn': '1' });
+    const wrong = await claimToken(newLinkKey());
+    for (const c of [wrong, '', 'short']) {
+      const r = await download(getReq(`/api/files/${id}`, undefined, c), env, ctx, id, opts());
+      expect(r.status).toBe(404);
+    }
+    expect((await download(getReq(`/api/files/${id}`), env, ctx, id, opts())).status).toBe(200);
+  });
+
+  it('rejects uploads without a valid claim', async () => {
+    const { id, blob } = await sealed();
+    expect((await put(id, blob, { 'X-Ashlink-Claim': 'nope' })).status).toBe(400);
+  });
+
+  it('does not burn a link when KV fails', async () => {
+    const { id, blob } = await sealed();
+    await put(id, blob, { 'X-Ashlink-Burn': '1' });
+    const realGet = env.FILES.get;
+    (env.FILES as { get: unknown }).get = async () => {
+      throw new Error('KV 500');
+    };
+    expect((await download(getReq(`/api/files/${id}`), env, ctx, id, opts())).status).toBe(503);
+    (env.FILES as { get: unknown }).get = realGet;
+    expect((await download(getReq(`/api/files/${id}`), env, ctx, id, opts())).status).toBe(200);
+  });
+
+  it('enforces the storage budget atomically across parallel uploads', async () => {
+    const items = await Promise.all(Array.from({ length: 5 }, () => sealed()));
+    const size = items[0]!.blob.length;
+    const limits = { ...DEFAULT_LIMITS, storageBytes: size * 2 };
+    const res = await Promise.all(items.map((it) => upload(putReq(it.id, it.blob), env, ctx, it.id, { now, sweepChance: 0, limits })));
+    expect(res.filter((r) => r.status === 201)).toHaveLength(2);
+    expect(res.filter((r) => r.status === 507)).toHaveLength(3);
+  });
+
+  it('groups IPv6 addresses by /64 for rate limits', () => {
+    expect(ipBucket('2001:db8:1:2:aaaa::1')).toBe('2001:db8:1:2::/64');
+    expect(ipBucket('2001:db8:1:2:ffff:ffff:ffff:ffff')).toBe('2001:db8:1:2::/64');
+    expect(ipBucket('2001:db8::1')).toBe('2001:db8:0:0::/64');
+    expect(ipBucket('203.0.113.7')).toBe('203.0.113.7');
+  });
+
+  it('fails closed without RL_SALT', async () => {
+    const { id, blob } = await sealed();
+    env.RL_SALT = '';
+    await expect(put(id, blob)).rejects.toThrow('RL_SALT');
+  });
+});
+
 describe('revoke', () => {
   it('needs the delete token from the upload', async () => {
     const { id, blob } = await sealed();
@@ -180,6 +241,9 @@ describe('revoke', () => {
         opts(),
       );
     expect((await del('A'.repeat(22))).status).toBe(403);
+    const unknown = newFileId();
+    const r404 = await revoke(new Request(`${ORIGIN}/api/files/${unknown}`, { method: 'DELETE', headers: { 'X-Ashlink-Delete-Token': deleteToken } }), env, ctx, unknown, opts());
+    expect(r404.status).toBe(403); // no existence oracle
     expect((await del('nope')).status).toBe(403);
     expect((await del(deleteToken, 'https://evil.example')).status).toBe(403);
     expect((await del(deleteToken)).status).toBe(204);

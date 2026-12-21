@@ -181,6 +181,7 @@ function parseFrame(plain: Uint8Array<ArrayBuffer>): DecryptedFile {
   } catch {
     throw new DecryptError('Damaged file');
   }
+  if (typeof raw !== 'object' || raw === null) throw new DecryptError('Damaged file');
   const h = raw as { v?: unknown; n?: unknown; t?: unknown; s?: unknown };
   if (h.v !== 1 || typeof h.n !== 'string' || typeof h.t !== 'string' || typeof h.s !== 'number') {
     throw new DecryptError('Damaged file');
@@ -192,13 +193,35 @@ function parseFrame(plain: Uint8Array<ArrayBuffer>): DecryptedFile {
 
 /** File names come from the sender: strip paths, control characters and odd dots. */
 export function safeFileName(name: string): string {
-  const cleaned = name
-    .replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+  let cleaned = name
+    .replace(/[\u0000-\u001f\u007f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '')
     .replace(/[\\/:*?"<>|]/g, '_')
-    .replace(/^\.+/, '')
-    .trim()
-    .slice(0, 200);
+    .replace(/^[. ]+/, '')
+    .replace(/[. ]+$/, '')
+    .trim();
+  if (cleaned.length > 200) {
+    const dot = cleaned.lastIndexOf('.');
+    const ext = dot > 0 && cleaned.length - dot <= 16 ? cleaned.slice(dot) : '';
+    cleaned = cleaned.slice(0, 200 - ext.length) + ext;
+  }
+  if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i.test(cleaned)) cleaned = '_' + cleaned;
   return cleaned || 'file';
+}
+
+/**
+ * Proof that a downloader holds the link key, without revealing it.
+ * The server stores only SHA-256 of this, so knowing a file id alone is not
+ * enough to fetch (or burn) the ciphertext.
+ */
+export async function claimToken(linkKeyText: string): Promise<string> {
+  if (!KEY_PATTERN.test(linkKeyText)) throw new DecryptError('Malformed link');
+  const hkdf = await crypto.subtle.importKey('raw', fromBase64Url(linkKeyText), 'HKDF', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode('ashlink/v1/claim') },
+    hkdf,
+    256,
+  );
+  return toBase64Url(new Uint8Array(bits));
 }
 
 // ---------------------------------------------------------------- links

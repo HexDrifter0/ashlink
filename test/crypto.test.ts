@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DecryptError,
   buildLink,
+  claimToken,
   decryptFile,
   encryptFile,
   fromBase64Url,
@@ -133,6 +134,16 @@ describe('password layer', () => {
   });
 });
 
+describe('claim token', () => {
+  it('is deterministic per key and different across keys', async () => {
+    const k = newLinkKey();
+    expect(await claimToken(k)).toBe(await claimToken(k));
+    expect(await claimToken(k)).not.toBe(await claimToken(newLinkKey()));
+    expect(await claimToken(k)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(await claimToken(k)).not.toBe(k);
+  });
+});
+
 describe('padding', () => {
   it('rounds sizes up to buckets so the server only sees a range', async () => {
     expect(paddedLength(1)).toBe(65536);
@@ -190,5 +201,9 @@ describe('file names from the sender', () => {
     expect(safeFileName('\u0000\u0007')).toBe('file');
     expect(safeFileName('...hidden')).toBe('hidden');
     expect(safeFileName('a'.repeat(500)).length).toBe(200);
+    expect(safeFileName('a'.repeat(500) + '.pdf').endsWith('.pdf')).toBe(true);
+    expect(safeFileName('report.pdf. . ')).toBe('report.pdf');
+    expect(safeFileName('CON.txt')).toBe('_CON.txt');
+    expect(safeFileName('a\u200bb\u061cc')).toBe('abc');
   });
 });

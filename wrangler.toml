@@ -1,14 +1,13 @@
-# Used for local development only (`npx wrangler pages dev dist`).
-# In production the bindings are set in the Cloudflare Pages dashboard.
+# Bindings for Cloudflare Pages (ids are not secrets). RL_SALT is a dashboard secret.
 name = "ashlink"
 pages_build_output_dir = "dist"
 compatibility_date = "2026-12-01"
 
 [[kv_namespaces]]
 binding = "FILES"
-id = "local-files"
+id = "3d366f4124e44921a23c9f9dd09f7d3d"
 
 [[d1_databases]]
 binding = "DB"
 database_name = "ashlink"
-database_id = "local-ashlink"
+database_id = "b65008a3-8e4c-4941-9083-aac73a23a73f"

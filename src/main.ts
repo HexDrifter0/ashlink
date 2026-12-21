@@ -3,7 +3,7 @@ import '@fontsource/ibm-plex-mono/400.css';
 import './style.css';
 
 import { ApiError, downloadBlob, fetchMeta, revokeFile, uploadBlob } from './api';
-import { DecryptError, buildLink, decryptFile, encryptFile, newFileId, newLinkKey, parseLink } from './crypto';
+import { DecryptError, buildLink, claimToken, decryptFile, encryptFile, newFileId, newLinkKey, parseLink } from './crypto';
 import { dict, detectLang, type Lang, type Strings } from './i18n';
 import { EXPIRY_OPTIONS, MAX_FILE_BYTES, type ExpirySeconds } from './shared';
 
@@ -225,7 +225,7 @@ async function runUpload(file: File, password: string): Promise<void> {
     bytes.fill(0);
     bar.set(0, t.uploading);
     announce(t.uploading);
-    const res = await uploadBlob(id, blob, sendState.expires, sendState.burn, (f) => bar.set(f));
+    const res = await uploadBlob(id, blob, sendState.expires, sendState.burn, await claimToken(key), (f) => bar.set(f));
     doneView(buildLink(location.origin, id, key, Boolean(password)), res.id, res.deleteToken, res.expiresAt, res.burn);
   } catch (err) {
     const msg = errorText(err);
@@ -361,7 +361,7 @@ async function runDownload(
   try {
     if (!fetched || fetched.id !== id) {
       announce(t.downloading);
-      fetched = { id, blob: await downloadBlob(id, (f) => bar.set(f)) };
+      fetched = { id, blob: await downloadBlob(id, await claimToken(key), (f) => bar.set(f)) };
     }
     bar.set(1, t.decrypting);
     announce(t.decrypting);

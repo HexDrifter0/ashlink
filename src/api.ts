@@ -41,6 +41,7 @@ export function uploadBlob(
   blob: Uint8Array<ArrayBuffer>,
   expires: ExpirySeconds,
   burn: boolean,
+  claim: string,
   onProgress: (fraction: number) => void,
 ): Promise<UploadResult> {
   // XHR, because fetch() still has no upload progress events.
@@ -50,6 +51,7 @@ export function uploadBlob(
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
     xhr.setRequestHeader('X-Ashlink-Expires', String(expires));
     xhr.setRequestHeader('X-Ashlink-Burn', burn ? '1' : '0');
+    xhr.setRequestHeader('X-Ashlink-Claim', claim);
     xhr.responseType = 'json';
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) onProgress(e.loaded / e.total);
@@ -70,8 +72,8 @@ export async function fetchMeta(id: string): Promise<FileMeta> {
   return (await res.json()) as FileMeta;
 }
 
-export async function downloadBlob(id: string, onProgress: (fraction: number) => void): Promise<Uint8Array<ArrayBuffer>> {
-  const res = await fetch(`/api/files/${id}`, { cache: 'no-store' });
+export async function downloadBlob(id: string, claim: string, onProgress: (fraction: number) => void): Promise<Uint8Array<ArrayBuffer>> {
+  const res = await fetch(`/api/files/${id}`, { cache: 'no-store', headers: { 'X-Ashlink-Claim': claim } });
   if (!res.ok) throw await errorOf(res);
   const total = Number(res.headers.get('Content-Length')) || 0;
   if (!res.body || !total) return new Uint8Array(await res.arrayBuffer());
