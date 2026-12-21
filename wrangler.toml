@@ -1,0 +1,14 @@
+# Used for local development only (`npx wrangler pages dev dist`).
+# In production the bindings are set in the Cloudflare Pages dashboard.
+name = "ashlink"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-12-01"
+
+[[kv_namespaces]]
+binding = "FILES"
+id = "local-files"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "ashlink"
+database_id = "local-ashlink"

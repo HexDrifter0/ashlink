@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Ashlink · encrypted file sharing that burns after reading</title>
+    <meta name="description" content="Share a file with end-to-end encryption done in your browser. The key lives in the link, the server only stores ciphertext, and links can burn after one download." />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="theme-color" content="#0d0d0d" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="canonical" href="https://ashlink.pages.dev/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Ashlink" />
+    <meta property="og:description" content="Encrypted in your browser. Gone after one read." />
+    <meta property="og:url" content="https://ashlink.pages.dev/" />
+    <meta property="og:image" content="https://ashlink.pages.dev/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <a class="skip" href="#panel">Skip to content</a>
+    <header class="top">
+      <a class="brand" href="/" aria-label="Ashlink home">
+        <svg class="mark" viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M40 15H26a13 13 0 0 0 0 26h4" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round"/>
+          <path class="mark-ash" d="M24 49h14a13 13 0 0 0 9.2-22.2" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-dasharray="3 7"/>
+          <circle class="mark-ember" cx="47" cy="15" r="5"/>
+        </svg>
+        <span>ashlink</span>
+      </a>
+      <nav>
+        <a href="#how" data-t="howTitle">How it works</a>
+        <a href="https://github.com/HexDrifter0/ashlink" rel="noopener" data-t="source">Source code</a>
+        <button id="lang" type="button" class="lang" data-t="lang" aria-label="Cambiar idioma / Change language">ES</button>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero">
+        <h1 data-t="tagline">Send a file only the link can open.</h1>
+        <p class="lede" data-t="lede"></p>
+      </section>
+
+      <section id="panel" class="panel" tabindex="-1" aria-live="polite"></section>
+      <p id="status" class="visually-hidden" role="status"></p>
+
+      <section id="how" class="how">
+        <div>
+          <h2 data-t="howTitle">How it works</h2>
+          <ol>
+            <li data-t="how1"></li>
+            <li data-t="how2"></li>
+            <li data-t="how3"></li>
+          </ol>
+        </div>
+        <div>
+          <h2 data-t="limitsTitle">What it does not protect</h2>
+          <ul>
+            <li data-t="lim1"></li>
+            <li data-t="lim2"></li>
+            <li data-t="lim3"></li>
+          </ul>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span>AES-256-GCM · HKDF · PBKDF2 · Web Crypto</span>
+      <span><span data-t="madeBy">Built by</span> <a href="https://hexdrifter.pages.dev/" rel="noopener">HexDrifter</a> · MIT</span>
+    </footer>
+    <noscript><p class="error big">Ashlink encrypts files in your browser, so it needs JavaScript.</p></noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
