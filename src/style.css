@@ -39,6 +39,28 @@ body::before {
   pointer-events: none;
   z-index: 0;
 }
+body::after {
+  /* warm ember glow rising from the bottom edge, decorative */
+  content: '';
+  position: fixed;
+  left: -10%; right: -10%; bottom: 0;
+  height: 42vh;
+  background: radial-gradient(60% 100% at 50% 100%, #ff5a1f4d 0%, #ff5a1f1c 45%, transparent 75%);
+  transform-origin: 50% 100%;
+  pointer-events: none;
+  z-index: 0;
+  opacity: var(--glow, 0.7);
+  animation: glow-breathe 7s ease-in-out infinite alternate;
+}
+@keyframes glow-breathe {
+  from { transform: scaleY(0.9); }
+  to { transform: scaleY(1.08); }
+}
+html[data-state='up'] { --glow: 0.25; }
+html[data-state='share'] { --glow: 0.45; }
+html[data-state='burn'] { --glow: 1; }
+html[data-state='ash'] { --glow: 0.15; }
+html.receiving body::after { opacity: 0.35; }
 header, main, footer { position: relative; z-index: 1; }
 
 a { color: inherit; text-underline-offset: 3px; }
@@ -277,6 +299,7 @@ html[data-state='ash'] .ember { background: #6d6964; box-shadow: none; }
 
 @media (prefers-reduced-motion: reduce) {
   body, .cta, .step h3 { transition: none; }
+  body::after { animation: none; transform: none; }
   .hand, .spark, .embers { display: none; }
   .hands-still { display: block; }
 }
