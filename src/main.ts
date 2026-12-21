@@ -3,6 +3,7 @@ import '@fontsource/ibm-plex-mono/400.css';
 import './style.css';
 
 import { ApiError, ackFile, createUpload, fetchChunk, fetchMeta, openFile, revokeFile, uploadChunk } from './api';
+import { startStory } from './story';
 import { Assembler, DecryptError, buildLink, claimToken, createOpener, createSealer, newFileId, newLinkKey, parseHead, parseLink } from './crypto';
 import { dict, detectLang, type Lang, type Strings } from './i18n';
 import { BIG_FILE_MAX_EXPIRY, EXPIRY_OPTIONS, LONG_EXPIRY_MAX_FILE, MAX_FILE_BYTES, type ExpirySeconds } from './shared';
@@ -498,7 +499,9 @@ function applyStatic(): void {
 }
 
 function route(): void {
-  if (location.pathname.startsWith('/f/')) void receiveView();
+  const receiving = location.pathname.startsWith('/f/');
+  document.documentElement.classList.toggle('receiving', receiving);
+  if (receiving) void receiveView();
   else sendView();
 }
 
@@ -512,5 +515,6 @@ document.getElementById('lang')?.addEventListener('click', () => {
 });
 
 applyStatic();
+if (!location.pathname.startsWith('/f/')) startStory();
 if (!window.crypto?.subtle) render(h('p', { class: 'error big' }, t.noCrypto));
 else route();
